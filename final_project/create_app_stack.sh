@@ -11,18 +11,35 @@ else
     --create-bucket-configuration LocationConstraint="$AWS_REGION"
 fi
 
+# E4: Lifecycle rule to delete objects in "resumes/" after 1 day
+aws s3api put-bucket-lifecycle-configuration --bucket "$BUCKET_NAME" --lifecycle-configuration '{
+  "Rules": [
+    {
+      "ID": "Delete old resumes",
+      "Prefix": "resumes/",
+      "Status": "Enabled",
+      "Expiration": { "Days": 1 }
+    }
+  ]
+}' --region "$AWS_REGION"
+
+# ACCOUNT_ID is needed for the SSM parameter ARN in the uploader role policy
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+
 cat > trust-policy.json << 'EOF'
 { "Version": "2012-10-17", "Statement": [
   { "Effect": "Allow", "Principal": { "Service": "ec2.amazonaws.com" }, "Action": "sts:AssumeRole" } ] }
 EOF
 
-echo "== Uploader role (PutObject on shared.txt only) =="
+echo "== Uploader role (PutObject on resumes/*) =="
 aws iam create-role --role-name "$UPLOADER_ROLE_NAME" \
   --assume-role-policy-document file://trust-policy.json 2>/dev/null || echo "Role exists, skipping."
 
+# E2: The uploader role needs to be able to put objects into the S3 bucket and also read the Gemini key from SSM Parameter Store
 cat > uploader-policy.json << EOF
 { "Version": "2012-10-17", "Statement": [
-  { "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": "arn:aws:s3:::${BUCKET_NAME}/shared.txt" } ] }
+  { "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": "arn:aws:s3:::${BUCKET_NAME}/resumes/*" },
+  { "Effect": "Allow", "Action": ["ssm:GetParameter"], "Resource": "arn:aws:ssm:${AWS_REGION}:${ACCOUNT_ID}:parameter${GEMINI_KEY_PARAM}" } ] }
 EOF
 
 aws iam put-role-policy --role-name "$UPLOADER_ROLE_NAME" \
@@ -32,14 +49,15 @@ aws iam create-instance-profile --instance-profile-name "$UPLOADER_PROFILE_NAME"
 aws iam add-role-to-instance-profile --instance-profile-name "$UPLOADER_PROFILE_NAME" \
   --role-name "$UPLOADER_ROLE_NAME" 2>/dev/null || true
 
-echo "== Viewer role (GetObject + ListBucket on shared.txt only) =="
+echo "== Viewer role (GetObject + ListBucket on resumes/*) =="
 aws iam create-role --role-name "$VIEWER_ROLE_NAME" \
   --assume-role-policy-document file://trust-policy.json 2>/dev/null || echo "Role exists, skipping."
 
+# E2: The viewer role needs to be able to get objects from the S3 bucket and also interact with the SNS topic for notifications
 cat > viewer-policy.json << EOF
 { "Version": "2012-10-17", "Statement": [
-  { "Effect": "Allow", "Action": ["s3:GetObject"], "Resource": "arn:aws:s3:::${BUCKET_NAME}/shared.txt" },
-  { "Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": "arn:aws:s3:::${BUCKET_NAME}" } ] }
+  { "Effect": "Allow", "Action": ["s3:GetObject"], "Resource": "arn:aws:s3:::${BUCKET_NAME}/resumes/*" },
+  { "Effect": "Allow", "Action": ["sns:Publish", "sns:Subscribe", "sns:ListSubscriptionsByTopic"], "Resource": "${SNS_TOPIC_ARN}" } ] }
 EOF
 
 aws iam put-role-policy --role-name "$VIEWER_ROLE_NAME" \
@@ -52,16 +70,18 @@ aws iam add-role-to-instance-profile --instance-profile-name "$VIEWER_PROFILE_NA
 echo "Waiting 15s for IAM propagation..."
 sleep 15
 
-echo "== Building user-data from local lab03/ files =="
-UPLOADER_APP_JS_B64=$(base64 < lab03/uploader-app/app.js | tr -d '\n')
-UPLOADER_PKG_JSON_B64=$(base64 < lab03/uploader-app/package.json | tr -d '\n')
+# E3: Compress app.js
+echo "== Building user-data from uploader-app/ =="
+UPLOADER_APP_JS_B64=$(gzip -c uploader-app/app.js | base64 | tr -d '\n')
+UPLOADER_PKG_JSON_B64=$(base64 < uploader-app/package.json | tr -d '\n')
 
+# E3: Decode and decompress the app.js and package.json files and added environment variables for the uploader app
 cat > user-data-uploader.sh << EOF
 #!/bin/bash
 dnf update -y
 dnf install -y nodejs
 mkdir -p /opt/app
-echo "$UPLOADER_APP_JS_B64" | base64 -d > /opt/app/app.js
+echo "$UPLOADER_APP_JS_B64" | base64 -d | gzip -d > /opt/app/app.js
 echo "$UPLOADER_PKG_JSON_B64" | base64 -d > /opt/app/package.json
 cd /opt/app
 npm install --omit=dev
@@ -74,6 +94,9 @@ After=network.target
 Environment=BUCKET_NAME=$BUCKET_NAME
 Environment=AWS_REGION=$AWS_REGION
 Environment=PORT=3000
+Environment=VIEWER_PORT=$VIEWER_LISTENER_PORT
+Environment=GEMINI_KEY_PARAM=$GEMINI_KEY_PARAM
+Environment=GEMINI_MODEL=$GEMINI_MODEL
 WorkingDirectory=/opt/app
 ExecStart=/usr/bin/node /opt/app/app.js
 Restart=always
@@ -88,15 +111,19 @@ systemctl enable uploader.service
 systemctl start uploader.service
 EOF
 
-VIEWER_APP_JS_B64=$(base64 < lab03/viewer-app/app.js | tr -d '\n')
-VIEWER_PKG_JSON_B64=$(base64 < lab03/viewer-app/package.json | tr -d '\n')
+# E3: Print the size of the user data scripts for debugging
+echo "user-data-uploader.sh: $(wc -c < user-data-uploader.sh) bytes"
+
+# E3: Compress the user data scripts and added environment variables for the viewer app
+VIEWER_APP_JS_B64=$(gzip -c viewer-app/app.js | base64 | tr -d '\n')
+VIEWER_PKG_JSON_B64=$(base64 < viewer-app/package.json | tr -d '\n')
 
 cat > user-data-viewer.sh << EOF
 #!/bin/bash
 dnf update -y
 dnf install -y nodejs
 mkdir -p /opt/app
-echo "$VIEWER_APP_JS_B64" | base64 -d > /opt/app/app.js
+echo "$VIEWER_APP_JS_B64" | base64 -d | gzip -d > /opt/app/app.js
 echo "$VIEWER_PKG_JSON_B64" | base64 -d > /opt/app/package.json
 cd /opt/app
 npm install --omit=dev
@@ -109,6 +136,7 @@ After=network.target
 Environment=BUCKET_NAME=$BUCKET_NAME
 Environment=AWS_REGION=$AWS_REGION
 Environment=PORT=3000
+Environment=SNS_TOPIC_ARN=$SNS_TOPIC_ARN
 WorkingDirectory=/opt/app
 ExecStart=/usr/bin/node /opt/app/app.js
 Restart=always
@@ -123,15 +151,20 @@ systemctl enable viewer.service
 systemctl start viewer.service
 EOF
 
+# E3: Print the size of the user data scripts for debugging
+echo "user-data-viewer.sh: $(wc -c < user-data-viewer.sh) bytes"
+
 echo "== Building launch template data =="
 UPLOADER_USERDATA_B64=$(base64 < user-data-uploader.sh | tr -d '\n')
 VIEWER_USERDATA_B64=$(base64 < user-data-viewer.sh | tr -d '\n')
 
+# E3: Attach the user data to the launch template
 cat > uploader-lt-data.json << EOF
 {
   "ImageId": "$UPLOADER_AMI_ID",
   "InstanceType": "$INSTANCE_TYPE",
   "KeyName": "$KEY_NAME",
+  "UserData": "$UPLOADER_USERDATA_B64",
   "SecurityGroupIds": ["$APP_SECURITY_GROUP_ID"],
   "IamInstanceProfile": { "Name": "$UPLOADER_PROFILE_NAME" },
   "TagSpecifications": [
@@ -140,11 +173,13 @@ cat > uploader-lt-data.json << EOF
 }
 EOF
 
+# E3: Added unused viewer user data field
 cat > viewer-lt-data.json << EOF
 {
   "ImageId": "$VIEWER_AMI_ID",
   "InstanceType": "$INSTANCE_TYPE",
   "KeyName": "$KEY_NAME",
+  "UserData": "$VIEWER_USERDATA_B64",
   "SecurityGroupIds": ["$APP_SECURITY_GROUP_ID"],
   "IamInstanceProfile": { "Name": "$VIEWER_PROFILE_NAME" },
   "TagSpecifications": [

@@ -400,7 +400,7 @@ function createApp (deps = {}) {
     res.set('X-Content-Type-Options', 'nosniff')
     res.set(
       'Content-Security-Policy',
-      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafeinline'; form-action 'self'"
+      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self' http://*:8081"
     )
     next()
   })

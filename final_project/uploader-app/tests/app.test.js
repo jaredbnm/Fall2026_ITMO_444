@@ -118,8 +118,7 @@ test('the limiter allows N hits per window, then recovers', () => {
 function multipart (parts) {
   const boundary = '----t' + Math.random().toString(16).slice(2)
   const chunks = parts.map(
-    p => `--${boundary}\r\nContent-Disposition: form-data; name="${p.name}";
-filename="${p.filename}"\r\nContent-Type: ${p.type || 'text/plain'}\r\n\r\n${
+    p => `--${boundary}\r\nContent-Disposition: form-data; name="${p.name}"; filename="${p.filename}"\r\nContent-Type: ${p.type || 'text/plain'}\r\n\r\n${
       p.body
     }\r\n`
   )
@@ -143,7 +142,7 @@ async function post (app, parts) {
           headers: {
             'Content-Type': type,
             'Content-Length': Buffer.byteLength(body),
-            Host: 'myalb.example.com:8080'
+            Host: 'my-alb.example.com:8080'
           }
         },
         res => {

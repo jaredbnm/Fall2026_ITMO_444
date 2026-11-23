@@ -163,7 +163,7 @@ async function findSubscription (sns, email) {
       })
     )
     const hit = (page.Subscriptions || []).find(
-      s => s.Protocol === 'email' && String(s.Endpoint).toLowerCase === email
+      s => s.Protocol === 'email' && String(s.Endpoint).toLowerCase() === email
     )
     if (hit) return hit
     token = page.NextToken
