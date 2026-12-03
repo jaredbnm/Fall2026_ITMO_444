@@ -20,7 +20,7 @@ const BUCKET = process.env.BUCKET_NAME
 const VIEWER_PORT = process.env.VIEWER_PORT || '8081'
 const GEMINI_API_BASE =
   process.env.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com'
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite'
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
 const KEY_PARAM = process.env.GEMINI_KEY_PARAM || '/itmo-444/gemini-api-key'
 const MAX_FILE_BYTES = 100 * 1024 // upload limit per file
 const MAX_TEXT_CHARS = 30000 // text limit per file (keeps the Gemini request small)

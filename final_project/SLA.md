@@ -72,11 +72,3 @@ The following do not count against the availability or performance targets:
 | **Sev 3 – Minor** | Cosmetic or single-user issue | Fix in the next deployment |
 
 Where to look: ALB target-group health, ASG activity history, and the app logs on the instance (`journalctl`). The F2 tests showed that the logs clearly name IAM failures, such as a missing `ssm:GetParameter` or `sns:Publish` permission.
-
-## 7. Remedies
-
-This is a course project with no paying customers, so there are no service credits. If an SLO is missed, the response is a written root-cause note and a fix in the deployment scripts.
-
-## 8. Review
-
-This SLA is reviewed whenever the architecture changes, for example raising the ASG maximum above 1, adding HTTPS or changing the AI model.
